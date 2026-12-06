@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-from collections import defaultdict, deque
-from typing import Any
 import shlex
+import shutil
 import subprocess
 import tempfile
+from collections import defaultdict, deque
+from typing import Any
 
 import discord
 import yt_dlp
@@ -19,7 +20,12 @@ import config
 
 IDLE_ACTIVITY = discord.CustomActivity(name="Dropping scramble cards!")
 MAX_PLAYLIST_TRACKS = 100
-FFMPEG_PATH = os.getenv("FFMPEG_PATH", r"C:\ffmpeg\bin\ffmpeg.exe")
+FFMPEG_PATH = shutil.which("ffmpeg") or os.getenv("FFMPEG_PATH", r"C:\ffmpeg\bin\ffmpeg.exe")
+COOKIE_FILE = (
+    "/etc/secrets/cookies.txt"
+    if os.path.exists("/etc/secrets/cookies.txt")
+    else ("cookies.txt" if os.path.exists("cookies.txt") else None)
+)
 
 
 def _is_url(value: str) -> bool:
@@ -41,15 +47,12 @@ def _entry_url(entry: dict[str, Any]) -> str | None:
     return None
 
 
-def _extract_listing(query: str) -> list[dict[str, Any]]:
-    """Resolve a single YouTube video, search result, or playlist into queue items."""
-    options = {
+def _base_ydl_options() -> dict[str, Any]:
+    options: dict[str, Any] = {
         "format": "bestaudio/best",
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
-        "extract_flat": "in_playlist",
-        "playlistend": 100,
         "remote_components": ["ejs:github"],
         "extractor_args": {
             "youtube": {
@@ -57,6 +60,16 @@ def _extract_listing(query: str) -> list[dict[str, Any]]:
             },
         },
     }
+    if COOKIE_FILE:
+        options["cookiefile"] = COOKIE_FILE
+    return options
+
+
+def _extract_listing(query: str) -> list[dict[str, Any]]:
+    """Resolve a single YouTube video, search result, or playlist into queue items."""
+    options = _base_ydl_options()
+    options["extract_flat"] = "in_playlist"
+    options["playlistend"] = 100
 
     target = query if _is_url(query) else f"ytsearch1:{query}"
     with yt_dlp.YoutubeDL(options) as ydl:
@@ -97,18 +110,7 @@ def _extract_listing(query: str) -> list[dict[str, Any]]:
 
 def _resolve_stream(webpage_url: str) -> dict[str, Any]:
     """Resolve a fresh audio stream and preserve its HTTP headers."""
-    options = {
-        "format": "bestaudio/best",
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "remote_components": ["ejs:github"],
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["visionos"],
-            },
-        },
-    }
+    options = _base_ydl_options()
 
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(webpage_url, download=False)
