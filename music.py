@@ -49,11 +49,17 @@ def _entry_url(entry: dict[str, Any]) -> str | None:
 
 def _base_ydl_options() -> dict[str, Any]:
     options: dict[str, Any] = {
-        "format": "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best",
+        "format": "bestaudio/best",
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
         "js_runtimes": {"node": {}},
+        "remote_components": ["ejs:github"],
+        "extractor_args": {
+            "youtube": {
+                "player_client": ["mweb", "web_safari", "default"],
+            },
+        },
     }
     if COOKIE_FILE:
         options["cookiefile"] = COOKIE_FILE
