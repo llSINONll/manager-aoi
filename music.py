@@ -50,14 +50,13 @@ def _entry_url(entry: dict[str, Any]) -> str | None:
 def _base_ydl_options() -> dict[str, Any]:
     options: dict[str, Any] = {
         "format": "bestaudio/best/best*",
-        "quiet": False,
-        "no_warnings": False,
+        "quiet": True,
+        "no_warnings": True,
         "skip_download": True,
         "js_runtimes": {"node": {}},
-        "remote_components": ["ejs:github"],
         "extractor_args": {
             "youtube": {
-                "player_client": ["tv", "web_creator", "mweb", "default"],
+                "player_client": ["tv", "default"],
             },
         },
     }
