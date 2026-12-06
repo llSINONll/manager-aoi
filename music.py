@@ -73,20 +73,59 @@ def _base_ydl_options(use_cookies: bool = True) -> dict[str, Any]:
 
 
 def _extract_listing(query: str) -> list[dict[str, Any]]:
-    """Resolve a single YouTube/SoundCloud URL, search result, or playlist into queue items."""
-    options = _base_ydl_options(use_cookies=True)
-    options["extract_flat"] = "in_playlist"
-    options["playlistend"] = 100
+    """Resolve a URL, playlist, or song search (preferring YouTube Music for peak accuracy)."""
+    clean_query = query.strip()
+    is_url = _is_url(clean_query)
+    # ytmsearch1 finds the exact official song on YouTube Music; ytsearch5 is the backup
+    targets = [clean_query] if is_url else [f"ytmsearch1:{clean_query}", f"ytsearch5:{clean_query}"]
 
-    target = query if _is_url(query) else f"ytsearch1:{query}"
-    with yt_dlp.YoutubeDL(options) as ydl:
-        info = ydl.extract_info(target, download=False)
+    info = None
+    last_error: Exception | None = None
+    for target in targets:
+        for use_cookies in (False, True):
+            options = _base_ydl_options(use_cookies=use_cookies)
+            options["extract_flat"] = "in_playlist"
+            options["playlistend"] = 100
+            options["ignore_no_formats_error"] = True
+            try:
+                with yt_dlp.YoutubeDL(options) as ydl:
+                    extracted = ydl.extract_info(target, download=False)
+                    if extracted and (extracted.get("entries") or _entry_url(extracted)):
+                        info = extracted
+                        break
+            except Exception as exc:
+                last_error = exc
+        if info:
+            break
 
     if not info:
+        if last_error:
+            raise last_error
         return []
 
     entries = info.get("entries")
     if entries is not None:
+        # For a text search (not a playlist URL), pick the best single match (skip Shorts / >15m mixes)
+        if not is_url:
+            valid = [e for e in entries if e and _entry_url(e)]
+            best = next(
+                (
+                    e for e in valid
+                    if "/shorts/" not in (_entry_url(e) or "")
+                    and (e.get("duration") is None or 30 <= e["duration"] <= 900)
+                ),
+                valid[0] if valid else None,
+            )
+            if not best:
+                return []
+            return [{
+                "title": best.get("title") or clean_query,
+                "webpage_url": _entry_url(best),
+                "duration": best.get("duration"),
+                "uploader": best.get("uploader") or best.get("channel"),
+                "raw_query": clean_query,
+            }]
+
         tracks = []
         for entry in entries:
             if not entry:
@@ -108,10 +147,11 @@ def _extract_listing(query: str) -> list[dict[str, Any]]:
     if not url:
         return []
     return [{
-        "title": info.get("title") or "Untitled track",
+        "title": info.get("title") or clean_query,
         "webpage_url": url,
         "duration": info.get("duration"),
         "uploader": info.get("uploader") or info.get("channel"),
+        "raw_query": None if is_url else clean_query,
     }]
 
 
@@ -122,7 +162,9 @@ def _pick_audio_stream(info: dict[str, Any]) -> tuple[str | None, dict[str, str]
 
     formats = [
         f for f in (info.get("formats") or [])
-        if f.get("url") and f.get("acodec") not in (None, "none")
+        if f.get("url")
+        and f.get("acodec") not in (None, "none")
+        and "preview" not in str(f.get("format_id", "")).lower()
     ]
     if not formats:
         return None, http_headers
@@ -132,14 +174,14 @@ def _pick_audio_stream(info: dict[str, Any]) -> tuple[str | None, dict[str, str]
     return chosen["url"], chosen.get("http_headers") or http_headers
 
 
-def _resolve_stream(webpage_url: str, fallback_title: str | None = None) -> dict[str, Any]:
-    """Resolve a playable audio stream across cookieless, cookie, and SoundCloud fallbacks."""
+def _resolve_stream(webpage_url: str, fallback_query: str | None = None) -> dict[str, Any]:
+    """Resolve a playable audio stream across YouTube modes, falling back to SoundCloud only if blocked."""
     candidates: list[tuple[str, bool]] = [
-        (webpage_url, False),  # 1. Cookieless android_vr / ios (avoids per-account SABR experiment)
-        (webpage_url, True),   # 2. Cookie-authenticated web_creator / mweb
+        (webpage_url, False),  # 1. Cookieless android_vr / ios on YouTube
+        (webpage_url, True),   # 2. Cookie-authenticated web_creator / mweb on YouTube
     ]
-    if fallback_title and not webpage_url.startswith("https://soundcloud.com/"):
-        candidates.append((f"scsearch1:{fallback_title}", False))  # 3. SoundCloud fallback
+    if fallback_query and not webpage_url.startswith("https://soundcloud.com/"):
+        candidates.append((f"scsearch1:{fallback_query}", False))
 
     last_error: Exception | None = None
     for target, use_cookies in candidates:
@@ -157,7 +199,7 @@ def _resolve_stream(webpage_url: str, fallback_title: str | None = None) -> dict
                 if stream_url:
                     return {
                         "url": stream_url,
-                        "title": info.get("title") or fallback_title or "Untitled track",
+                        "title": info.get("title") or fallback_query or "Untitled track",
                         "webpage_url": info.get("webpage_url") or webpage_url,
                         "duration": info.get("duration"),
                         "uploader": info.get("uploader") or info.get("channel"),
@@ -298,7 +340,7 @@ class MusicManager:
                 resolved = await asyncio.to_thread(
                     _resolve_stream,
                     track["webpage_url"],
-                    track.get("title"),
+                    track.get("raw_query") or track.get("title"),
                 )
                 track.update(resolved)
 

@@ -158,7 +158,7 @@ class GiveawayCog(commands.Cog):
             description=(
                 f"**{prize}**\n\n"
                 f"{description or 'Good luck to everyone!'}\n\n"
-                f"**Hosted by:** <@{host_id}>\n"
+                f"**🎁 Hosted by:** <@{host_id}>\n"
                 f"**🏆 Winners:** {winners_count}\n"
                 f"**👥 Entries:** {entry_count}\n"
                 f"**🆔 Giveaway ID:** `{giveaway_id}`\n\n"
@@ -398,11 +398,13 @@ class GiveawayCog(commands.Cog):
                 channel = None
 
         if channel is not None:
+            host_id = giveaway[4]
             if winners:
                 mentions = ", ".join(f"<@{winner_id}>" for winner_id in winners)
                 if reroll:
                     announcement = (
                         f"🔄 **Giveaway #{giveaway_id} Reroll!**\n"
+                        f"Hosted by: <@{host_id}>\n"
                         f"New winner(s): {mentions}\n"
                         f"Congratulations! 🎉"
                     )
@@ -410,6 +412,7 @@ class GiveawayCog(commands.Cog):
                     announcement = (
                         f"🎉 **GIVEAWAY #{giveaway_id} ENDED!**\n"
                         f"Prize: **{giveaway[5]}**\n"
+                        f"Hosted by: <@{host_id}>\n"
                         f"Winner(s): {mentions}\n"
                         f"Congratulations! 🏆"
                     )
@@ -438,6 +441,7 @@ class GiveawayCog(commands.Cog):
         prize="What are you giving away?",
         duration="Duration, for example 30m, 2h, 1d or 1w",
         winners="Number of winners",
+        host="Optional member hosting/sponsoring the giveaway (defaults to you)",
         description="Optional giveaway description",
         image="Optional giveaway image",
         required_role="Only members with this role can enter",
@@ -448,6 +452,7 @@ class GiveawayCog(commands.Cog):
         prize: str,
         duration: str,
         winners: app_commands.Range[int, 1, 20] = 1,
+        host: discord.Member | None = None,
         description: str = "",
         image: discord.Attachment | None = None,
         required_role: discord.Role | None = None,
@@ -484,6 +489,7 @@ class GiveawayCog(commands.Cog):
 
         await interaction.response.defer(ephemeral=True)
 
+        actual_host = host or interaction.user
         end_time = time.time() + seconds
         image_url = image.url if image else None
 
@@ -493,6 +499,7 @@ class GiveawayCog(commands.Cog):
                 guild_id,
                 channel_id,
                 host_id,
+                creator_id,
                 prize,
                 description,
                 image_url,
@@ -502,11 +509,12 @@ class GiveawayCog(commands.Cog):
                 created_at,
                 required_role_id
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11)
             RETURNING giveaway_id
         """,
             interaction.guild_id,
             interaction.channel_id,
+            actual_host.id,
             interaction.user.id,
             prize,
             description,
@@ -544,7 +552,8 @@ class GiveawayCog(commands.Cog):
         self.schedule_giveaway(giveaway_id, end_time)
 
         await interaction.followup.send(
-            f"Your giveaway has been created successfully! 🎉\nGiveaway ID: `{giveaway_id}`",
+            f"Your giveaway has been created successfully! 🎉\n"
+            f"Giveaway ID: `{giveaway_id}` • Hosted by: {actual_host.mention}",
             ephemeral=True,
         )
 

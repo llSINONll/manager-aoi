@@ -33,6 +33,7 @@ async def init_db():
                 channel_id BIGINT NOT NULL,
                 message_id BIGINT,
                 host_id BIGINT NOT NULL,
+                creator_id BIGINT,
                 prize TEXT NOT NULL,
                 description TEXT,
                 image_url TEXT,
@@ -43,6 +44,13 @@ async def init_db():
                 created_at DOUBLE PRECISION NOT NULL,
                 ended_at DOUBLE PRECISION
             )
+        """)
+
+        # Safely add columns if the table already existed from an earlier version
+        await conn.execute("""
+            ALTER TABLE giveaways
+            ADD COLUMN IF NOT EXISTS host_id BIGINT,
+            ADD COLUMN IF NOT EXISTS creator_id BIGINT
         """)
 
         # Giveaway participants
