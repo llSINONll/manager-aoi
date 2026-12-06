@@ -8,5 +8,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+ENV PYTHONUNBUFFERED=1
 ENV FFMPEG_PATH=ffmpeg
 CMD ["python", "bot.py"]

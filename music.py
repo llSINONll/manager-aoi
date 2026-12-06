@@ -21,12 +21,12 @@ import config
 IDLE_ACTIVITY = discord.CustomActivity(name="Dropping scramble cards!")
 MAX_PLAYLIST_TRACKS = 100
 FFMPEG_PATH = shutil.which("ffmpeg") or os.getenv("FFMPEG_PATH", r"C:\ffmpeg\bin\ffmpeg.exe")
-COOKIE_FILE = (
-    "/etc/secrets/cookies.txt"
-    if os.path.exists("/etc/secrets/cookies.txt")
-    else ("cookies.txt" if os.path.exists("cookies.txt") else None)
-)
-
+COOKIE_FILE = None
+if os.path.exists("/etc/secrets/cookies.txt"):
+    shutil.copyfile("/etc/secrets/cookies.txt", "/tmp/cookies.txt")
+    COOKIE_FILE = "/tmp/cookies.txt"
+elif os.path.exists("cookies.txt"):
+    COOKIE_FILE = "cookies.txt"
 
 def _is_url(value: str) -> bool:
     return value.startswith(("http://", "https://"))
@@ -56,7 +56,7 @@ def _base_ydl_options() -> dict[str, Any]:
         "remote_components": ["ejs:github"],
         "extractor_args": {
             "youtube": {
-                "player_client": ["visionos"],
+                "player_client": ["default", "-tv_simply"],
             },
         },
     }
