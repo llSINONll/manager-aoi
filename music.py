@@ -49,14 +49,13 @@ def _entry_url(entry: dict[str, Any]) -> str | None:
 
 def _base_ydl_options() -> dict[str, Any]:
     options: dict[str, Any] = {
-        "format": "bestaudio/best/best*",
         "quiet": True,
-        "no_warnings": True,
+        "no_warnings": False,
         "skip_download": True,
         "js_runtimes": {"node": {}},
         "extractor_args": {
             "youtube": {
-                "player_client": ["tv", "default"],
+                "player_client": ["tv_embedded", "web_embedded", "ios", "android_vr", "default"],
             },
         },
     }
@@ -111,22 +110,41 @@ def _extract_listing(query: str) -> list[dict[str, Any]]:
 def _resolve_stream(webpage_url: str) -> dict[str, Any]:
     """Resolve a fresh audio stream and preserve its HTTP headers."""
     options = _base_ydl_options()
+    options["format"] = "bestaudio/best/best*"
+    options["ignore_no_formats_error"] = True
 
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(webpage_url, download=False)
 
-    if not info or not info.get("url"):
-        raise RuntimeError(
-            "yt-dlp could not resolve an audio stream for this track."
-        )
+        if not info:
+            raise RuntimeError("yt-dlp returned no metadata for this track.")
+
+        stream_url = info.get("url")
+        http_headers = info.get("http_headers") or {}
+
+        if not stream_url:
+            formats = [
+                f for f in (info.get("formats") or [])
+                if f.get("url") and f.get("acodec") != "none"
+            ]
+            if not formats:
+                ydl.list_formats(info)
+                raise RuntimeError(
+                    "yt-dlp found 0 formats with an audio track (check Render logs for format table)."
+                )
+            # Prefer audio-only streams first, otherwise pick lowest-bandwidth video+audio (ffmpeg uses -vn)
+            audio_only = [f for f in formats if f.get("vcodec") == "none"]
+            chosen = (audio_only or formats)[-1]
+            stream_url = chosen["url"]
+            http_headers = chosen.get("http_headers") or http_headers
 
     return {
-        "url": info["url"],
+        "url": stream_url,
         "title": info.get("title") or "Untitled track",
         "webpage_url": info.get("webpage_url") or webpage_url,
         "duration": info.get("duration"),
         "uploader": info.get("uploader") or info.get("channel"),
-        "http_headers": info.get("http_headers") or {},
+        "http_headers": http_headers,
     }
 
 
