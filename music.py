@@ -152,11 +152,9 @@ def _pick_audio_stream(info: dict[str, Any]) -> tuple[str | None, dict[str, str]
 def _resolve_stream(webpage_url: str, fallback_query: str | None = None) -> dict[str, Any]:
     """Resolve a playable audio stream across YouTube modes, falling back to SoundCloud only if blocked."""
     candidates: list[tuple[str, bool]] = [
-        (webpage_url, False),  # 1. Cookieless android_vr / ios on YouTube
-        (webpage_url, True),   # 2. Cookie-authenticated web_creator / mweb on YouTube
+    (webpage_url, False),  # 1. Cookieless YouTube
+    (webpage_url, True),   # 2. Cookie-authenticated YouTube
     ]
-    if fallback_query and not webpage_url.startswith("https://soundcloud.com/"):
-        candidates.append((f"scsearch1:{fallback_query}", False))
 
     last_error: Exception | None = None
     for target, use_cookies in candidates:
