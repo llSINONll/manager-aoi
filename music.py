@@ -28,6 +28,7 @@ if os.path.exists("/etc/secrets/cookies.txt"):
 elif os.path.exists("cookies.txt"):
     COOKIE_FILE = "cookies.txt"
 
+
 def _is_url(value: str) -> bool:
     return value.startswith(("http://", "https://"))
 
@@ -47,26 +48,33 @@ def _entry_url(entry: dict[str, Any]) -> str | None:
     return None
 
 
-def _base_ydl_options() -> dict[str, Any]:
+def _base_ydl_options(use_cookies: bool = True) -> dict[str, Any]:
     options: dict[str, Any] = {
         "quiet": True,
-        "no_warnings": False,
+        "no_warnings": True,
         "skip_download": True,
         "js_runtimes": {"node": {}},
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["tv_embedded", "web_embedded", "ios", "android_vr", "default"],
-            },
-        },
+        "remote_components": ["ejs:github"],
     }
-    if COOKIE_FILE:
+    if use_cookies and COOKIE_FILE:
         options["cookiefile"] = COOKIE_FILE
+        options["extractor_args"] = {
+            "youtube": {
+                "player_client": ["web_creator", "mweb", "default"],
+            },
+        }
+    else:
+        options["extractor_args"] = {
+            "youtube": {
+                "player_client": ["android_vr", "ios", "default"],
+            },
+        }
     return options
 
 
 def _extract_listing(query: str) -> list[dict[str, Any]]:
-    """Resolve a single YouTube video, search result, or playlist into queue items."""
-    options = _base_ydl_options()
+    """Resolve a single YouTube/SoundCloud URL, search result, or playlist into queue items."""
+    options = _base_ydl_options(use_cookies=True)
     options["extract_flat"] = "in_playlist"
     options["playlistend"] = 100
 
@@ -107,45 +115,58 @@ def _extract_listing(query: str) -> list[dict[str, Any]]:
     }]
 
 
-def _resolve_stream(webpage_url: str) -> dict[str, Any]:
-    """Resolve a fresh audio stream and preserve its HTTP headers."""
-    options = _base_ydl_options()
-    options["format"] = "bestaudio/best/best*"
-    options["ignore_no_formats_error"] = True
+def _pick_audio_stream(info: dict[str, Any]) -> tuple[str | None, dict[str, str]]:
+    http_headers = info.get("http_headers") or {}
+    if info.get("url") and info.get("acodec") != "none":
+        return info["url"], http_headers
 
-    with yt_dlp.YoutubeDL(options) as ydl:
-        info = ydl.extract_info(webpage_url, download=False)
+    formats = [
+        f for f in (info.get("formats") or [])
+        if f.get("url") and f.get("acodec") not in (None, "none")
+    ]
+    if not formats:
+        return None, http_headers
 
-        if not info:
-            raise RuntimeError("yt-dlp returned no metadata for this track.")
+    audio_only = [f for f in formats if f.get("vcodec") == "none"]
+    chosen = (audio_only or formats)[-1]
+    return chosen["url"], chosen.get("http_headers") or http_headers
 
-        stream_url = info.get("url")
-        http_headers = info.get("http_headers") or {}
 
-        if not stream_url:
-            formats = [
-                f for f in (info.get("formats") or [])
-                if f.get("url") and f.get("acodec") != "none"
-            ]
-            if not formats:
-                ydl.list_formats(info)
-                raise RuntimeError(
-                    "yt-dlp found 0 formats with an audio track (check Render logs for format table)."
-                )
-            # Prefer audio-only streams first, otherwise pick lowest-bandwidth video+audio (ffmpeg uses -vn)
-            audio_only = [f for f in formats if f.get("vcodec") == "none"]
-            chosen = (audio_only or formats)[-1]
-            stream_url = chosen["url"]
-            http_headers = chosen.get("http_headers") or http_headers
+def _resolve_stream(webpage_url: str, fallback_title: str | None = None) -> dict[str, Any]:
+    """Resolve a playable audio stream across cookieless, cookie, and SoundCloud fallbacks."""
+    candidates: list[tuple[str, bool]] = [
+        (webpage_url, False),  # 1. Cookieless android_vr / ios (avoids per-account SABR experiment)
+        (webpage_url, True),   # 2. Cookie-authenticated web_creator / mweb
+    ]
+    if fallback_title and not webpage_url.startswith("https://soundcloud.com/"):
+        candidates.append((f"scsearch1:{fallback_title}", False))  # 3. SoundCloud fallback
 
-    return {
-        "url": stream_url,
-        "title": info.get("title") or "Untitled track",
-        "webpage_url": info.get("webpage_url") or webpage_url,
-        "duration": info.get("duration"),
-        "uploader": info.get("uploader") or info.get("channel"),
-        "http_headers": http_headers,
-    }
+    last_error: Exception | None = None
+    for target, use_cookies in candidates:
+        options = _base_ydl_options(use_cookies=use_cookies)
+        options["format"] = "bestaudio/best/best*"
+        options["ignore_no_formats_error"] = True
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                info = ydl.extract_info(target, download=False)
+                if not info:
+                    continue
+                if "entries" in info and info["entries"]:
+                    info = info["entries"][0]
+                stream_url, http_headers = _pick_audio_stream(info)
+                if stream_url:
+                    return {
+                        "url": stream_url,
+                        "title": info.get("title") or fallback_title or "Untitled track",
+                        "webpage_url": info.get("webpage_url") or webpage_url,
+                        "duration": info.get("duration"),
+                        "uploader": info.get("uploader") or info.get("channel"),
+                        "http_headers": http_headers,
+                    }
+        except Exception as exc:
+            last_error = exc
+
+    raise RuntimeError(f"Could not resolve any audio stream ({last_error})")
 
 
 def _duration(seconds: int | float | None) -> str:
@@ -274,7 +295,11 @@ class MusicManager:
             self.current[guild_id] = track
 
             try:
-                resolved = await asyncio.to_thread(_resolve_stream, track["webpage_url"])
+                resolved = await asyncio.to_thread(
+                    _resolve_stream,
+                    track["webpage_url"],
+                    track.get("title"),
+                )
                 track.update(resolved)
 
                 headers = track.get("http_headers", {})
