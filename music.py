@@ -115,7 +115,9 @@ def _extract_listing(query: str) -> list[dict[str, Any]]:
 
     info = None
     last_error: Exception | None = None
-    for use_cookies in (False, True):
+    cookie_order = (True, False) if COOKIE_FILE else (False, True)
+
+    for use_cookies in cookie_order:
         options = _base_ydl_options(use_cookies=use_cookies)
         options["extract_flat"] = "in_playlist"
         options["playlistend"] = 100
