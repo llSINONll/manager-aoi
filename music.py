@@ -201,6 +201,7 @@ def _resolve_stream(webpage_url: str, fallback_query: str | None = None) -> dict
         options["format"] = "bestaudio/best"
         options["quiet"] = False
         options["no_warnings"] = False
+        options["verbose"] = True
 
         try:
             with yt_dlp.YoutubeDL(options) as ydl:
