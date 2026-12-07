@@ -346,6 +346,7 @@ class MusicManager:
         self.voice_channels[guild.id] = voice_channel
 
         queue = self.queues[guild.id]
+
         is_idle = (
             not vc.is_playing()
             and not vc.is_paused()
@@ -356,6 +357,17 @@ class MusicManager:
 
         if is_idle:
             await self.play_next(guild.id)
+
+        print(
+            f"[Music] Queue check | "
+            f"guild={guild.id} | "
+            f"playing={vc.is_playing()} | "
+            f"paused={vc.is_paused()} | "
+            f"current_exists={self.current.get(guild.id) is not None} | "
+            f"starting={guild.id in self.starting} | "
+            f"idle={is_idle} | "
+            f"new_tracks={len(tracks)}"
+        )
 
         return len(tracks), not is_idle
 
