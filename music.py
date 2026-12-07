@@ -10,7 +10,6 @@ import tempfile
 from collections import defaultdict, deque
 from typing import Any
 
-from aiohttp.web_routedef import options
 import discord
 import yt_dlp
 from discord import app_commands
@@ -45,13 +44,25 @@ print(f"[Music] Node executable: {node_path}")
 print(f"[Music] Deno executable: {deno_path}")
 
 if node_path:
-    result = subprocess.run(
-        [node_path, "--version"],
-        capture_output=True,
-        text=True,
-        timeout=5
-    )
-    print(f"[Music] Node version: {result.stdout.strip()}")
+    try:
+        result = subprocess.run(
+            [node_path, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        print(
+            f"[Music] Node version: "
+            f"{(result.stdout or result.stderr).strip()}"
+        )
+    except Exception as exc:
+        print(
+            f"[Music] Node version check failed: "
+            f"{type(exc).__name__}: {exc}"
+        )
+else:
+    print("[Music] Node version: unavailable")
 
 def _is_url(value: str) -> bool:
     return value.startswith(("http://", "https://"))

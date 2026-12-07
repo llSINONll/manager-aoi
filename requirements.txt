@@ -19,4 +19,3 @@ python-dotenv==1.2.4
 typing_extensions==4.16.0
 yarl==1.25.1
 yt-dlp[default]>=2026.10.21
-yt-dlp-ejs
