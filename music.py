@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from collections import defaultdict, deque
 from typing import Any
+import time
 
 import discord
 import yt_dlp
@@ -191,14 +192,15 @@ def _resolve_stream(webpage_url: str, fallback_query: str | None = None) -> dict
     """Resolve an audio stream and report why each attempt fails."""
 
     candidates: list[tuple[str, bool]] = [
-        (webpage_url, False),
         (webpage_url, True),
+        (webpage_url, False),
     ]
 
     last_error = None
     failures = []
 
     for target, use_cookies in candidates:
+        started_at = time.perf_counter()
         options = _base_ydl_options(use_cookies=use_cookies)
         options["format"] = "bestaudio/best"
         options["quiet"] = False
@@ -209,45 +211,51 @@ def _resolve_stream(webpage_url: str, fallback_query: str | None = None) -> dict
             with yt_dlp.YoutubeDL(options) as ydl:
                 info = ydl.extract_info(target, download=False)
 
-                if not info:
-                    failures.append(
-                        f"cookies={use_cookies}: yt-dlp returned no info"
-                    )
-                    continue
+            # Measure extraction time immediately after yt-dlp finishes.
+            print(
+                f"[Music] Stream extraction took "
+                f"{time.perf_counter() - started_at:.2f}s"
+            )
 
-                if "entries" in info:
-                    entries = info.get("entries") or []
-                    if not entries:
-                        failures.append(
-                            f"cookies={use_cookies}: empty entries"
-                        )
-                        continue
-                    info = entries[0]
-
-                stream_url, http_headers = _pick_audio_stream(info)
-
-                if not stream_url:
-                    failures.append(
-                        f"cookies={use_cookies}: no audio URL; "
-                        f"formats={len(info.get('formats') or [])}; "
-                        f"acodec={info.get('acodec')}; "
-                        f"vcodec={info.get('vcodec')}"
-                    )
-                    continue
-
-                print(
-                    f"[Music] Resolved successfully: "
-                    f"{info.get('title')} | cookies={use_cookies}"
+            if not info:
+                failures.append(
+                    f"cookies={use_cookies}: yt-dlp returned no info"
                 )
+                continue
 
-                return {
-                    "url": stream_url,
-                    "title": info.get("title") or fallback_query or "Untitled track",
-                    "webpage_url": info.get("webpage_url") or webpage_url,
-                    "duration": info.get("duration"),
-                    "uploader": info.get("uploader") or info.get("channel"),
-                    "http_headers": http_headers,
-                }
+            if "entries" in info:
+                entries = info.get("entries") or []
+                if not entries:
+                    failures.append(
+                        f"cookies={use_cookies}: empty entries"
+                    )
+                    continue
+                info = entries[0]
+
+            stream_url, http_headers = _pick_audio_stream(info)
+
+            if not stream_url:
+                failures.append(
+                    f"cookies={use_cookies}: no audio URL; "
+                    f"formats={len(info.get('formats') or [])}; "
+                    f"acodec={info.get('acodec')}; "
+                    f"vcodec={info.get('vcodec')}"
+                )
+                continue
+
+            print(
+                f"[Music] Resolved successfully: "
+                f"{info.get('title')} | cookies={use_cookies}"
+            )
+
+            return {
+                "url": stream_url,
+                "title": info.get("title") or fallback_query or "Untitled track",
+                "webpage_url": info.get("webpage_url") or webpage_url,
+                "duration": info.get("duration"),
+                "uploader": info.get("uploader") or info.get("channel"),
+                "http_headers": http_headers,
+            }
 
         except Exception as exc:
             last_error = exc
