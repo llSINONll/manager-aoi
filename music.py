@@ -10,6 +10,7 @@ import tempfile
 from collections import defaultdict, deque
 from typing import Any
 
+from aiohttp.web_routedef import options
 import discord
 import yt_dlp
 from discord import app_commands
@@ -34,6 +35,23 @@ print(
     f"[Music] YouTube cookies: "
     f"{'FOUND' if COOKIE_FILE and os.path.isfile(COOKIE_FILE) else 'MISSING'}"
 )
+
+print(f"[Music] yt-dlp version: {yt_dlp.version.__version__}")
+
+node_path = shutil.which("node")
+deno_path = shutil.which("deno")
+
+print(f"[Music] Node executable: {node_path}")
+print(f"[Music] Deno executable: {deno_path}")
+
+if node_path:
+    result = subprocess.run(
+        [node_path, "--version"],
+        capture_output=True,
+        text=True,
+        timeout=5
+    )
+    print(f"[Music] Node version: {result.stdout.strip()}")
 
 def _is_url(value: str) -> bool:
     return value.startswith(("http://", "https://"))
@@ -170,6 +188,8 @@ def _resolve_stream(webpage_url: str, fallback_query: str | None = None) -> dict
     for target, use_cookies in candidates:
         options = _base_ydl_options(use_cookies=use_cookies)
         options["format"] = "bestaudio/best"
+        options["quiet"] = False
+        options["no_warnings"] = False
 
         try:
             with yt_dlp.YoutubeDL(options) as ydl:
