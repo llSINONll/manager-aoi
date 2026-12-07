@@ -88,7 +88,7 @@ def _base_ydl_options(use_cookies: bool = True) -> dict[str, Any]:
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
-        "js_runtimes": {"node": {}},
+        "js_runtimes": {"deno": {}},
         "remote_components": ["ejs:github"],
     }
     if use_cookies and COOKIE_FILE:
