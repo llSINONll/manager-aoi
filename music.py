@@ -21,17 +21,19 @@ import config
 IDLE_ACTIVITY = discord.CustomActivity(name="Dropping scramble cards!")
 MAX_PLAYLIST_TRACKS = 100
 FFMPEG_PATH = shutil.which("ffmpeg") or os.getenv("FFMPEG_PATH", r"C:\ffmpeg\bin\ffmpeg.exe")
+
 COOKIE_FILE = None
+
+if os.path.isfile("/etc/secrets/cookies.txt"):
+    shutil.copyfile("/etc/secrets/cookies.txt", "/tmp/cookies.txt")
+    COOKIE_FILE = "/tmp/cookies.txt"
+elif os.path.isfile("cookies.txt"):
+    COOKIE_FILE = "cookies.txt"
+
 print(
     f"[Music] YouTube cookies: "
     f"{'FOUND' if COOKIE_FILE and os.path.isfile(COOKIE_FILE) else 'MISSING'}"
 )
-if os.path.exists("/etc/secrets/cookies.txt"):
-    shutil.copyfile("/etc/secrets/cookies.txt", "/tmp/cookies.txt")
-    COOKIE_FILE = "/tmp/cookies.txt"
-elif os.path.exists("cookies.txt"):
-    COOKIE_FILE = "cookies.txt"
-
 
 def _is_url(value: str) -> bool:
     return value.startswith(("http://", "https://"))
