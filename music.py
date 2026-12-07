@@ -149,40 +149,78 @@ def _pick_audio_stream(info: dict[str, Any]) -> tuple[str | None, dict[str, str]
     return chosen["url"], chosen.get("http_headers") or http_headers
 
 
+
 def _resolve_stream(webpage_url: str, fallback_query: str | None = None) -> dict[str, Any]:
-    """Resolve a playable audio stream across YouTube modes, falling back to SoundCloud only if blocked."""
+    """Resolve an audio stream and report why each attempt fails."""
+
     candidates: list[tuple[str, bool]] = [
-    (webpage_url, False),  # 1. Cookieless YouTube
-    (webpage_url, True),   # 2. Cookie-authenticated YouTube
+        (webpage_url, False),
+        (webpage_url, True),
     ]
 
-    last_error: Exception | None = None
+    last_error = None
+    failures = []
+
     for target, use_cookies in candidates:
         options = _base_ydl_options(use_cookies=use_cookies)
-        options["format"] = "bestaudio/best/best*"
-        options["ignore_no_formats_error"] = True
+        options["format"] = "bestaudio/best"
+
         try:
             with yt_dlp.YoutubeDL(options) as ydl:
                 info = ydl.extract_info(target, download=False)
+
                 if not info:
+                    failures.append(
+                        f"cookies={use_cookies}: yt-dlp returned no info"
+                    )
                     continue
-                if "entries" in info and info["entries"]:
-                    info = info["entries"][0]
+
+                if "entries" in info:
+                    entries = info.get("entries") or []
+                    if not entries:
+                        failures.append(
+                            f"cookies={use_cookies}: empty entries"
+                        )
+                        continue
+                    info = entries[0]
+
                 stream_url, http_headers = _pick_audio_stream(info)
-                if stream_url:
-                    print(f"[Music] Resolved via target={target!r} (use_cookies={use_cookies})")
-                    return {
-                        "url": stream_url,
-                        "title": info.get("title") or fallback_query or "Untitled track",
-                        "webpage_url": info.get("webpage_url") or webpage_url,
-                        "duration": info.get("duration"),
-                        "uploader": info.get("uploader") or info.get("channel"),
-                        "http_headers": http_headers,
-                    }
+
+                if not stream_url:
+                    failures.append(
+                        f"cookies={use_cookies}: no audio URL; "
+                        f"formats={len(info.get('formats') or [])}; "
+                        f"acodec={info.get('acodec')}; "
+                        f"vcodec={info.get('vcodec')}"
+                    )
+                    continue
+
+                print(
+                    f"[Music] Resolved successfully: "
+                    f"{info.get('title')} | cookies={use_cookies}"
+                )
+
+                return {
+                    "url": stream_url,
+                    "title": info.get("title") or fallback_query or "Untitled track",
+                    "webpage_url": info.get("webpage_url") or webpage_url,
+                    "duration": info.get("duration"),
+                    "uploader": info.get("uploader") or info.get("channel"),
+                    "http_headers": http_headers,
+                }
+
         except Exception as exc:
             last_error = exc
+            failures.append(
+                f"cookies={use_cookies}: {type(exc).__name__}: {exc}"
+            )
 
-    raise RuntimeError(f"Could not resolve any audio stream ({last_error})")
+    details = " | ".join(failures) or "No extraction attempts produced a result."
+
+    raise RuntimeError(
+        f"Could not resolve audio stream. Details: {details}"
+    ) from last_error
+
 
 
 def _duration(seconds: int | float | None) -> str:
