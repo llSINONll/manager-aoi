@@ -73,10 +73,35 @@ class GiveawayCog(commands.Cog):
         self.finish_locks: dict[int, asyncio.Lock] = {}
         self.random = random.SystemRandom()
 
+    
     async def cog_load(self):
         self.bot.add_view(GiveawayView(self))
 
         pool = await db.get_pool()
+
+        # Create the additional giveaway options table
+        async with pool.acquire() as conn:
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS giveaway_options (
+                    giveaway_id INTEGER PRIMARY KEY
+                        REFERENCES giveaways(giveaway_id) ON DELETE CASCADE,
+                    required_role_ids BIGINT[] NOT NULL DEFAULT ARRAY[]::BIGINT[],
+                    host_message TEXT,
+                    requirements TEXT
+                )
+            """)
+
+            # Migrate existing single-role giveaways
+            await conn.execute("""
+                INSERT INTO giveaway_options (giveaway_id, required_role_ids)
+                SELECT giveaway_id, ARRAY[required_role_id]::BIGINT[]
+                FROM giveaways
+                WHERE required_role_id IS NOT NULL
+                ON CONFLICT (giveaway_id) DO UPDATE
+                SET required_role_ids = EXCLUDED.required_role_ids
+                WHERE COALESCE(cardinality(giveaway_options.required_role_ids), 0) = 0;
+            """)
+
         giveaways = await pool.fetch("""
             SELECT giveaway_id, channel_id, message_id, end_time
             FROM giveaways
@@ -106,6 +131,7 @@ class GiveawayCog(commands.Cog):
 
             self.schedule_giveaway(giveaway_id, end_time)
 
+
     async def cog_unload(self):
         for task in self.giveaway_tasks.values():
             task.cancel()
@@ -115,16 +141,32 @@ class GiveawayCog(commands.Cog):
     # DATABASE HELPERS
     # ==========================================
 
+    
     async def get_giveaway(self, giveaway_id: int):
         pool = await db.get_pool()
         row = await pool.fetchrow("""
-            SELECT giveaway_id, guild_id, channel_id, message_id,
-                   host_id, prize, description, image_url,
-                   winners_count, end_time, ended, created_at, ended_at, required_role_id
-            FROM giveaways
-            WHERE giveaway_id = $1
+            SELECT
+                g.giveaway_id, g.guild_id, g.channel_id, g.message_id,
+                g.host_id, g.prize, g.description, g.image_url,
+                g.winners_count, g.end_time, g.ended,
+                g.created_at, g.ended_at, g.required_role_id,
+                CASE
+                    WHEN COALESCE(cardinality(go.required_role_ids), 0) > 0
+                        THEN go.required_role_ids
+                    WHEN g.required_role_id IS NOT NULL
+                        THEN ARRAY[g.required_role_id]::BIGINT[]
+                    ELSE ARRAY[]::BIGINT[]
+                END AS required_role_ids,
+                go.host_message,
+                go.requirements
+            FROM giveaways g
+            LEFT JOIN giveaway_options go
+                ON go.giveaway_id = g.giveaway_id
+            WHERE g.giveaway_id = $1
         """, giveaway_id)
+
         return tuple(row) if row else None
+
 
     async def get_entry_count(self, giveaway_id: int) -> int:
         pool = await db.get_pool()
@@ -135,6 +177,7 @@ class GiveawayCog(commands.Cog):
         """, giveaway_id)
         return count or 0
 
+    
     def build_embed(self, giveaway, entry_count: int, ended: bool = False):
         (
             giveaway_id,
@@ -151,6 +194,9 @@ class GiveawayCog(commands.Cog):
             created_at,
             ended_at,
             required_role_id,
+            required_role_ids,
+            host_message,
+            requirements,
         ) = giveaway
 
         embed = discord.Embed(
@@ -171,17 +217,37 @@ class GiveawayCog(commands.Cog):
             color=0xE74C3C if ended else EMBED_COLOR,
         )
 
+        role_mentions = (
+            ", ".join(f"<@&{role_id}>" for role_id in required_role_ids)
+            if required_role_ids else "Everyone"
+        )
+
         embed.add_field(
-            name="🔐 Required Role",
-            value=f"<@&{required_role_id}>" if required_role_id else "Everyone",
+            name="🔐 Required Roles (ANY ONE)",
+            value=role_mentions,
             inline=False,
         )
+
+        if host_message:
+            embed.add_field(
+                name="💬 Message by Host",
+                value=host_message,
+                inline=False,
+            )
+
+        if requirements:
+            embed.add_field(
+                name="📋 Requirements",
+                value=requirements,
+                inline=False,
+            )
 
         if image_url:
             embed.set_image(url=image_url)
 
         embed.set_footer(text="Manager Aoi • Giveaway System")
         return embed
+
 
     async def refresh_giveaway_message(self, giveaway, ended: bool = False):
         message_id = giveaway[3]
@@ -233,6 +299,7 @@ class GiveawayCog(commands.Cog):
     # ENTER GIVEAWAY
     # ==========================================
 
+    
     async def enter_giveaway(self, interaction: discord.Interaction):
         if interaction.guild is None:
             await interaction.response.send_message(
@@ -243,9 +310,21 @@ class GiveawayCog(commands.Cog):
 
         pool = await db.get_pool()
         row = await pool.fetchrow("""
-            SELECT giveaway_id, end_time, ended, required_role_id
-            FROM giveaways
-            WHERE message_id = $1 AND guild_id = $2
+            SELECT
+                g.giveaway_id,
+                g.end_time,
+                g.ended,
+                CASE
+                    WHEN COALESCE(cardinality(go.required_role_ids), 0) > 0
+                        THEN go.required_role_ids
+                    WHEN g.required_role_id IS NOT NULL
+                        THEN ARRAY[g.required_role_id]::BIGINT[]
+                    ELSE ARRAY[]::BIGINT[]
+                END AS required_role_ids
+            FROM giveaways g
+            LEFT JOIN giveaway_options go
+                ON go.giveaway_id = g.giveaway_id
+            WHERE g.message_id = $1 AND g.guild_id = $2
         """, interaction.message.id, interaction.guild.id)
 
         if row is None:
@@ -258,7 +337,7 @@ class GiveawayCog(commands.Cog):
         giveaway_id = row["giveaway_id"]
         end_time = row["end_time"]
         ended = row["ended"]
-        required_role_id = row["required_role_id"]
+        required_role_ids = row["required_role_ids"] or []
 
         if ended or end_time <= time.time():
             await interaction.response.send_message(
@@ -267,17 +346,9 @@ class GiveawayCog(commands.Cog):
             )
             return
 
-        if required_role_id is not None:
+        
+        if required_role_ids:
             member = interaction.user
-            required_role = interaction.guild.get_role(required_role_id)
-
-            if required_role is None:
-                await interaction.response.send_message(
-                    "The required role for this giveaway no longer exists. "
-                    "Please contact a server administrator.",
-                    ephemeral=True,
-                )
-                return
 
             if not isinstance(member, discord.Member):
                 await interaction.response.send_message(
@@ -286,12 +357,38 @@ class GiveawayCog(commands.Cog):
                 )
                 return
 
-            if member.get_role(required_role_id) is None:
+            # Ignore roles that have been deleted from the server.
+            active_required_role_ids = [
+                role_id
+                for role_id in required_role_ids
+                if interaction.guild.get_role(role_id) is not None
+            ]
+
+            if not active_required_role_ids:
                 await interaction.response.send_message(
-                    f"You need the {required_role.mention} role to enter this giveaway!",
+                    "The required roles for this giveaway no longer exist. Please contact the staff team.",
                     ephemeral=True,
                 )
                 return
+
+            # Member needs ANY ONE of the remaining required roles.
+            member_role_ids = {role.id for role in member.roles}
+            matching_role_ids = member_role_ids.intersection(
+                active_required_role_ids
+            )
+
+            if not matching_role_ids:
+                role_mentions = ", ".join(
+                    f"<@&{role_id}>"
+                    for role_id in active_required_role_ids
+                )
+
+                await interaction.response.send_message(
+                    f"You need at least one of these roles to enter: {role_mentions}",
+                    ephemeral=True,
+                )
+                return
+
 
         status = await pool.execute("""
             INSERT INTO giveaway_entries (giveaway_id, user_id, entered_at)
@@ -310,12 +407,19 @@ class GiveawayCog(commands.Cog):
         entry_count = await self.get_entry_count(giveaway_id)
         embed = self.build_embed(updated_giveaway, entry_count)
 
-        await interaction.response.edit_message(embed=embed, view=GiveawayView(self))
+        await interaction.response.edit_message(
+            embed=embed,
+            view=GiveawayView(self),
+        )
 
         try:
-            await interaction.followup.send("You're in! Good luck! 🎉", ephemeral=True)
+            await interaction.followup.send(
+                "You're in! Good luck! 🎉",
+                ephemeral=True,
+            )
         except discord.HTTPException:
             pass
+
 
     # ==========================================
     # FINISH / REROLL
@@ -434,6 +538,7 @@ class GiveawayCog(commands.Cog):
     # CREATE GIVEAWAY
     # ==========================================
 
+    
     @app_commands.command(name="giveaway", description="[Staff] Create a new giveaway!")
     @app_commands.guild_only()
     @config.is_event_staff()
@@ -441,10 +546,16 @@ class GiveawayCog(commands.Cog):
         prize="What are you giving away?",
         duration="Duration, for example 30m, 2h, 1d or 1w",
         winners="Number of winners",
-        host="Optional member hosting/sponsoring the giveaway (defaults to you)",
+        host="Optional member hosting/sponsoring the giveaway",
         description="Optional giveaway description",
         image="Optional giveaway image",
-        required_role="Only members with this role can enter",
+        required_role_1="First eligible role",
+        required_role_2="Second eligible role",
+        required_role_3="Third eligible role",
+        required_role_4="Fourth eligible role",
+        required_role_5="Fifth eligible role",
+        host_message="Optional message from the host",
+        requirements="Additional entry requirements",
     )
     async def giveaway(
         self,
@@ -455,7 +566,13 @@ class GiveawayCog(commands.Cog):
         host: discord.Member | None = None,
         description: str = "",
         image: discord.Attachment | None = None,
-        required_role: discord.Role | None = None,
+        required_role_1: discord.Role | None = None,
+        required_role_2: discord.Role | None = None,
+        required_role_3: discord.Role | None = None,
+        required_role_4: discord.Role | None = None,
+        required_role_5: discord.Role | None = None,
+        host_message: str = "",
+        requirements: str = "",
     ):
         seconds = parse_duration(duration)
         if seconds is None:
@@ -479,6 +596,20 @@ class GiveawayCog(commands.Cog):
             )
             return
 
+        if len(host_message) > 1000:
+            await interaction.response.send_message(
+                "Host message must be 1000 characters or fewer.",
+                ephemeral=True,
+            )
+            return
+
+        if len(requirements) > 1000:
+            await interaction.response.send_message(
+                "Requirements must be 1000 characters or fewer.",
+                ephemeral=True,
+            )
+            return
+
         if image is not None:
             if not image.content_type or not image.content_type.startswith("image/"):
                 await interaction.response.send_message(
@@ -493,37 +624,69 @@ class GiveawayCog(commands.Cog):
         end_time = time.time() + seconds
         image_url = image.url if image else None
 
-        pool = await db.get_pool()
-        giveaway_id = await pool.fetchval("""
-            INSERT INTO giveaways (
-                guild_id,
-                channel_id,
-                host_id,
-                creator_id,
-                prize,
-                description,
-                image_url,
-                winners_count,
-                end_time,
-                ended,
-                created_at,
-                required_role_id
+        required_roles = [
+            role for role in (
+                required_role_1,
+                required_role_2,
+                required_role_3,
+                required_role_4,
+                required_role_5,
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11)
-            RETURNING giveaway_id
-        """,
-            interaction.guild_id,
-            interaction.channel_id,
-            actual_host.id,
-            interaction.user.id,
-            prize,
-            description,
-            image_url,
-            winners,
-            end_time,
-            time.time(),
-            required_role.id if required_role else None,
-        )
+            if role is not None
+        ]
+
+        required_role_ids = list(dict.fromkeys(role.id for role in required_roles))
+        legacy_role_id = required_role_ids[0] if required_role_ids else None
+
+        pool = await db.get_pool()
+
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                giveaway_id = await conn.fetchval("""
+                    INSERT INTO giveaways (
+                        guild_id,
+                        channel_id,
+                        host_id,
+                        creator_id,
+                        prize,
+                        description,
+                        image_url,
+                        winners_count,
+                        end_time,
+                        ended,
+                        created_at,
+                        required_role_id
+                    )
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11)
+                    RETURNING giveaway_id
+                """,
+                    interaction.guild_id,
+                    interaction.channel_id,
+                    actual_host.id,
+                    interaction.user.id,
+                    prize,
+                    description,
+                    image_url,
+                    winners,
+                    end_time,
+                    time.time(),
+                    legacy_role_id,
+                )
+
+                await conn.execute("""
+                    INSERT INTO giveaway_options (
+                        giveaway_id,
+                        required_role_ids,
+                        host_message,
+                        requirements
+                    )
+                    VALUES ($1, $2::BIGINT[], $3, $4)
+                """,
+                    giveaway_id,
+                    required_role_ids,
+                    host_message or None,
+                    requirements or None,
+                )
 
         giveaway = await self.get_giveaway(giveaway_id)
         embed = self.build_embed(giveaway, 0)
@@ -533,16 +696,19 @@ class GiveawayCog(commands.Cog):
                 embed=embed,
                 view=GiveawayView(self),
             )
+
             await pool.execute("""
                 UPDATE giveaways
                 SET message_id = $1
                 WHERE giveaway_id = $2
             """, message.id, giveaway_id)
+
         except discord.HTTPException:
             await pool.execute("""
                 DELETE FROM giveaways
                 WHERE giveaway_id = $1
             """, giveaway_id)
+
             await interaction.followup.send(
                 "I couldn't publish the giveaway. Check my channel permissions.",
                 ephemeral=True,
@@ -556,6 +722,7 @@ class GiveawayCog(commands.Cog):
             f"Giveaway ID: `{giveaway_id}` • Hosted by: {actual_host.mention}",
             ephemeral=True,
         )
+
 
     # ==========================================
     # END GIVEAWAY
