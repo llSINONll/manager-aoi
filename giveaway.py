@@ -234,6 +234,7 @@ class ParticipantsView(discord.ui.View):
     ):
         self.page += 1
         await self.refresh(interaction)
+    
     async def remove_participant_callback(
         self,
         interaction: discord.Interaction,
@@ -271,25 +272,51 @@ class ParticipantsView(discord.ui.View):
             )
             return
 
-        start = self.page * self.PAGE_SIZE
-
-        page_participants = self.participants[
-            start:start + self.PAGE_SIZE
-        ]
-
-        view = RemoveParticipantSelectView(
+        modal = RemoveParticipantSearchModal(
             cog=self.cog,
             giveaway_id=self.giveaway_id,
-            participants=page_participants,
             winners_count=self.winners_count,
-            viewer_id=self.viewer_id,
-            page=self.page,
+            viewer_id=interaction.user.id,
+            return_page=self.page,
         )
 
-        await interaction.response.edit_message(
-            content="Select the participant you want to remove:",
-            embed=None,
-            view=view,
+        await interaction.response.send_modal(modal)
+
+
+
+class RemoveParticipantSearchModal(discord.ui.Modal):
+    def __init__(self, cog, giveaway_id, winners_count, viewer_id, return_page=0):
+        super().__init__(title="Find Giveaway Participant")
+
+        self.cog = cog
+        self.giveaway_id = giveaway_id
+        self.winners_count = winners_count
+        self.viewer_id = viewer_id
+        self.return_page = return_page
+
+        self.search_query = discord.ui.TextInput(
+            label="Username or Discord User ID",
+            placeholder="Enter a username or user ID...",
+            min_length=1,
+            max_length=100,
+            required=True
+        )
+        self.add_item(self.search_query)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if interaction.user.id != self.viewer_id:
+            await interaction.response.send_message(
+                "This search belongs to another administrator.",
+                ephemeral=True
+            )
+            return
+
+        await self.cog.show_participant_search_results(
+            interaction=interaction,
+            giveaway_id=self.giveaway_id,
+            query=self.search_query.value.strip(),
+            winners_count=self.winners_count,
+            return_page=self.return_page
         )
 
 
@@ -302,6 +329,7 @@ class RemoveParticipantSelectView(discord.ui.View):
         winners_count: int,
         viewer_id: int,
         page: int = 0,
+        display_names: dict[int, str] | None = None,
     ):
         super().__init__(timeout=180)
 
@@ -310,15 +338,16 @@ class RemoveParticipantSelectView(discord.ui.View):
         self.winners_count = winners_count
         self.viewer_id = viewer_id
         self.page = page
-
+        self.display_names = display_names or {}
+        display_names = self.display_names
         options = []
 
-        for index, user_id in enumerate(participants):
-            label = f"Participant {index + 1}"
+        for user_id in participants:
+            label = display_names.get(user_id, f"User {user_id}")
 
             options.append(
                 discord.SelectOption(
-                    label=label,
+                    label=label[:100],
                     value=str(user_id),
                     description=f"User ID: {user_id}",
                 )
@@ -338,6 +367,13 @@ class RemoveParticipantSelectView(discord.ui.View):
         self,
         interaction: discord.Interaction,
     ):
+        if interaction.user.id != self.viewer_id:
+            await interaction.response.send_message(
+                "This selection belongs to another administrator.",
+                ephemeral=True,
+            )
+            return
+        
         if (
             interaction.guild is None
             or not interaction.user.guild_permissions.administrator
@@ -354,12 +390,10 @@ class RemoveParticipantSelectView(discord.ui.View):
 
         user_id = int(select[0])
 
-        member = interaction.guild.get_member(user_id)
-
-        if member:
-            display_name = member.display_name
-        else:
-            display_name = f"User {user_id}"
+        display_name = self.display_names.get(
+            user_id,
+            f"User {user_id}",
+        )
 
         view = RemoveParticipantConfirmView(
             cog=self.cog,
@@ -450,6 +484,13 @@ class RemoveParticipantConfirmView(discord.ui.View):
         interaction: discord.Interaction,
         button: discord.ui.Button,
     ):
+        if interaction.user.id != self.viewer_id:
+            await interaction.response.send_message(
+                "This confirmation belongs to another administrator.",
+                ephemeral=True,
+            )
+            return
+        
         if (
             interaction.guild is None
             or not interaction.user.guild_permissions.administrator
@@ -504,6 +545,13 @@ class RemoveParticipantConfirmView(discord.ui.View):
         interaction: discord.Interaction,
         button: discord.ui.Button,
     ):
+        if interaction.user.id != self.viewer_id:
+            await interaction.response.send_message(
+                "This confirmation belongs to another administrator.",
+                ephemeral=True,
+            )
+            return
+        
         if (
             interaction.guild is None
             or not interaction.user.guild_permissions.administrator
@@ -884,7 +932,116 @@ class GiveawayCog(commands.Cog):
             )
         except discord.HTTPException:
             pass
+    
+    async def show_participant_search_results(
+        self,
+        interaction: discord.Interaction,
+        giveaway_id: int,
+        query: str,
+        winners_count: int,
+        return_page: int = 0,
+    ):
+        if (
+            interaction.guild is None
+            or not interaction.user.guild_permissions.administrator
+        ):
+            await interaction.response.send_message(
+                "You don't have permission to remove participants.",
+                ephemeral=True,
+            )
+            return
 
+        await interaction.response.defer(ephemeral=True)
+
+        giveaway = await self.get_giveaway(giveaway_id)
+
+        if giveaway is None or giveaway[10]:
+            await interaction.followup.send(
+                "This giveaway is missing or has already ended.",
+                ephemeral=True,
+            )
+            return
+
+        pool = await db.get_pool()
+
+        rows = await pool.fetch("""
+            SELECT user_id
+            FROM giveaway_entries
+            WHERE giveaway_id = $1
+            ORDER BY entered_at ASC
+        """, giveaway_id)
+
+        participant_ids = [row["user_id"] for row in rows]
+        participant_set = set(participant_ids)
+
+        matching_ids = []
+        display_names = {}
+
+        if query.isdigit():
+            matching_ids = [
+                user_id
+                for user_id in participant_ids
+                if query in str(user_id)
+            ][:25]
+
+            for user_id in matching_ids:
+                member = interaction.guild.get_member(user_id)
+                display_names[user_id] = (
+                    member.display_name if member else f"User {user_id}"
+                )
+
+        else:
+            try:
+                members = await interaction.guild.query_members(
+                    query=query,
+                    limit=100,
+                    cache=False,
+                )
+            except (discord.HTTPException, asyncio.TimeoutError):
+                await interaction.followup.send(
+                    "I couldn't search server members. Please try again.",
+                    ephemeral=True,
+                )
+                return
+
+            matching_members = [
+                member
+                for member in members
+                if member.id in participant_set
+            ][:25]
+
+            matching_ids = [member.id for member in matching_members]
+
+            display_names = {
+                member.id: member.display_name
+                for member in matching_members
+            }
+
+        if not matching_ids:
+            await interaction.followup.send(
+                "No matching giveaway participants were found.",
+                ephemeral=True,
+            )
+            return
+
+        view = RemoveParticipantSelectView(
+            cog=self,
+            giveaway_id=giveaway_id,
+            participants=matching_ids,
+            winners_count=winners_count,
+            viewer_id=interaction.user.id,
+            page=return_page,
+            display_names=display_names,
+        )
+
+        await interaction.followup.send(
+            content=(
+                f"Found {len(matching_ids)} matching participant(s). "
+                "Select the person you want to remove:"
+            ),
+            view=view,
+            ephemeral=True,
+        )
 
     
     async def show_participants(self, interaction: discord.Interaction):
