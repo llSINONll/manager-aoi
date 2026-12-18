@@ -47,13 +47,19 @@ def parse_duration(value: str) -> int | None:
     return seconds
 
 
+
 class GiveawayView(discord.ui.View):
-    def __init__(self, cog: "GiveawayCog", disabled: bool = False):
+    def __init__(
+        self,
+        cog: "GiveawayCog",
+        entry_count: int = 0,
+        disabled: bool = False,
+    ):
         super().__init__(timeout=None)
         self.cog = cog
 
         button = discord.ui.Button(
-            label="Enter Giveaway",
+            label=f"Enter Giveaway ({entry_count})",
             emoji="🎉",
             style=discord.ButtonStyle.success,
             custom_id=GIVEAWAY_BUTTON_ID,
@@ -62,8 +68,456 @@ class GiveawayView(discord.ui.View):
         button.callback = self.enter_callback
         self.add_item(button)
 
+    
     async def enter_callback(self, interaction: discord.Interaction):
         await self.cog.enter_giveaway(interaction)
+
+    @discord.ui.button(
+        label="Participants",
+        emoji="👥",
+        style=discord.ButtonStyle.secondary,
+        custom_id="manager_aoi:giveaway_participants",
+    )
+    async def participants_callback(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button,
+    ):
+        await self.cog.show_participants(interaction)
+
+
+
+
+class ParticipantsView(discord.ui.View):
+    PAGE_SIZE = 10
+
+    def __init__(
+        self,
+        cog: "GiveawayCog",
+        giveaway_id: int,
+        participants: list[int],
+        winners_count: int,
+        viewer_id: int,
+        is_admin: bool,
+    ):
+        super().__init__(timeout=180)
+
+        self.cog = cog
+        self.giveaway_id = giveaway_id
+        self.participants = participants
+        self.winners_count = winners_count
+        self.viewer_id = viewer_id
+        self.is_admin = is_admin
+        self.page = 0
+
+        self.previous_page.disabled = True
+        self.next_page.disabled = len(participants) <= self.PAGE_SIZE
+
+        if self.is_admin and self.participants:
+            remove_button = discord.ui.Button(
+                label="Remove Participant",
+                emoji="🗑️",
+                style=discord.ButtonStyle.danger,
+            )
+            remove_button.callback = self.remove_participant_callback
+            self.add_item(remove_button)
+
+    def build_embed(self):
+        total = len(self.participants)
+        start = self.page * self.PAGE_SIZE
+        page_participants = self.participants[
+            start:start + self.PAGE_SIZE
+        ]
+
+        if page_participants:
+            participant_text = "\n".join(
+                f"**{start + i + 1}.** <@{user_id}>"
+                for i, user_id in enumerate(page_participants)
+            )
+        else:
+            participant_text = "No participants yet!"
+
+        has_entered = self.viewer_id in self.participants
+
+        if total > 0 and has_entered:
+            winning_chance = (
+                min(self.winners_count, total) / total
+            ) * 100
+        else:
+            winning_chance = 0
+
+        embed = discord.Embed(
+            title=f"👥 Giveaway Participants ({total})",
+            description=participant_text,
+            color=EMBED_COLOR,
+        )
+
+        embed.add_field(
+            name="👥 Total Participants",
+            value=str(total),
+            inline=True,
+        )
+
+        embed.add_field(
+            name="🎟️ Your Entries",
+            value="1" if has_entered else "0",
+            inline=True,
+        )
+
+        embed.add_field(
+            name="🍀 Your Winning Chance",
+            value=f"{winning_chance:.2f}%",
+            inline=True,
+        )
+
+        total_pages = max(
+            1,
+            (total + self.PAGE_SIZE - 1) // self.PAGE_SIZE,
+        )
+
+        embed.set_footer(
+            text=f"Page {self.page + 1}/{total_pages} • Giveaway #{self.giveaway_id}"
+        )
+
+        return embed
+
+    async def refresh(self, interaction: discord.Interaction):
+        pool = await db.get_pool()
+
+        rows = await pool.fetch("""
+            SELECT user_id
+            FROM giveaway_entries
+            WHERE giveaway_id = $1
+            ORDER BY entered_at ASC
+        """, self.giveaway_id)
+
+        self.participants = [row["user_id"] for row in rows]
+
+        total_pages = max(
+            1,
+            (len(self.participants) + self.PAGE_SIZE - 1)
+            // self.PAGE_SIZE,
+        )
+
+        self.page = min(self.page, total_pages - 1)
+
+        self.previous_page.disabled = self.page == 0
+        self.next_page.disabled = self.page >= total_pages - 1
+
+        await interaction.response.edit_message(
+            embed=self.build_embed(),
+            view=self,
+        )
+
+    @discord.ui.button(
+        label="Previous",
+        emoji="◀️",
+        style=discord.ButtonStyle.secondary,
+    )
+    async def previous_page(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button,
+    ):
+        self.page -= 1
+        await self.refresh(interaction)
+
+    @discord.ui.button(
+        label="Next",
+        emoji="▶️",
+        style=discord.ButtonStyle.secondary,
+    )
+    async def next_page(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button,
+    ):
+        self.page += 1
+        await self.refresh(interaction)
+    async def remove_participant_callback(
+        self,
+        interaction: discord.Interaction,
+    ):
+        if (
+            interaction.guild is None
+            or not interaction.user.guild_permissions.administrator
+        ):
+            await interaction.response.send_message(
+                "You don't have permission to remove participants.",
+                ephemeral=True,
+            )
+            return
+
+        giveaway = await self.cog.get_giveaway(self.giveaway_id)
+
+        if giveaway is None:
+            await interaction.response.send_message(
+                "This giveaway could not be found.",
+                ephemeral=True,
+            )
+            return
+
+        if giveaway[10]:
+            await interaction.response.send_message(
+                "Participants cannot be removed from an ended giveaway.",
+                ephemeral=True,
+            )
+            return
+
+        if not self.participants:
+            await interaction.response.send_message(
+                "There are no participants to remove.",
+                ephemeral=True,
+            )
+            return
+
+        start = self.page * self.PAGE_SIZE
+
+        page_participants = self.participants[
+            start:start + self.PAGE_SIZE
+        ]
+
+        view = RemoveParticipantSelectView(
+            cog=self.cog,
+            giveaway_id=self.giveaway_id,
+            participants=page_participants,
+            winners_count=self.winners_count,
+            viewer_id=self.viewer_id,
+            page=self.page,
+        )
+
+        await interaction.response.edit_message(
+            content="Select the participant you want to remove:",
+            embed=None,
+            view=view,
+        )
+
+
+class RemoveParticipantSelectView(discord.ui.View):
+    def __init__(
+        self,
+        cog: "GiveawayCog",
+        giveaway_id: int,
+        participants: list[int],
+        winners_count: int,
+        viewer_id: int,
+        page: int = 0,
+    ):
+        super().__init__(timeout=180)
+
+        self.cog = cog
+        self.giveaway_id = giveaway_id
+        self.winners_count = winners_count
+        self.viewer_id = viewer_id
+        self.page = page
+
+        options = []
+
+        for index, user_id in enumerate(participants):
+            label = f"Participant {index + 1}"
+
+            options.append(
+                discord.SelectOption(
+                    label=label,
+                    value=str(user_id),
+                    description=f"User ID: {user_id}",
+                )
+            )
+
+        select = discord.ui.Select(
+            placeholder="Choose a participant to remove...",
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+
+        select.callback = self.select_callback
+        self.add_item(select)
+
+    async def select_callback(
+        self,
+        interaction: discord.Interaction,
+    ):
+        if (
+            interaction.guild is None
+            or not interaction.user.guild_permissions.administrator
+        ):
+            await interaction.response.send_message(
+                "You don't have permission to remove participants.",
+                ephemeral=True,
+            )
+            return
+
+        select = interaction.data.get("values", [])
+        if not select:
+            return
+
+        user_id = int(select[0])
+
+        member = interaction.guild.get_member(user_id)
+
+        if member:
+            display_name = member.display_name
+        else:
+            display_name = f"User {user_id}"
+
+        view = RemoveParticipantConfirmView(
+            cog=self.cog,
+            giveaway_id=self.giveaway_id,
+            user_id=user_id,
+            display_name=display_name,
+            winners_count=self.winners_count,
+            viewer_id=self.viewer_id,
+            return_page=self.page,
+        )
+
+        await interaction.response.edit_message(
+            content=f"Are you sure you want to remove **{display_name}** from this giveaway?",
+            embed=None,
+            view=view,
+        )
+
+
+class RemoveParticipantConfirmView(discord.ui.View):
+    def __init__(
+        self,
+        cog: "GiveawayCog",
+        giveaway_id: int,
+        user_id: int,
+        display_name: str,
+        winners_count: int,
+        viewer_id: int,
+        return_page: int = 0,
+    ):
+        super().__init__(timeout=180)
+
+        self.cog = cog
+        self.giveaway_id = giveaway_id
+        self.user_id = user_id
+        self.display_name = display_name
+        self.winners_count = winners_count
+        self.viewer_id = viewer_id
+        self.return_page = return_page
+
+    async def return_to_participants(
+        self,
+        interaction: discord.Interaction,
+        message: str,
+    ):
+        pool = await db.get_pool()
+
+        rows = await pool.fetch("""
+            SELECT user_id
+            FROM giveaway_entries
+            WHERE giveaway_id = $1
+            ORDER BY entered_at ASC
+        """, self.giveaway_id)
+
+        participants = [row["user_id"] for row in rows]
+
+        view = ParticipantsView(
+            cog=self.cog,
+            giveaway_id=self.giveaway_id,
+            participants=participants,
+            winners_count=self.winners_count,
+            viewer_id=self.viewer_id,
+            is_admin=True,
+        )
+
+        total_pages = max(
+            1,
+            (len(participants) + view.PAGE_SIZE - 1) // view.PAGE_SIZE,
+        )
+
+        view.page = min(self.return_page, total_pages - 1)
+
+        view.previous_page.disabled = view.page == 0
+        view.next_page.disabled = view.page >= total_pages - 1
+
+        await interaction.response.edit_message(
+            content=message,
+            embed=view.build_embed(),
+            view=view,
+        )
+
+    @discord.ui.button(
+        label="Confirm Removal",
+        emoji="🗑️",
+        style=discord.ButtonStyle.danger,
+    )
+    async def confirm_removal(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button,
+    ):
+        if (
+            interaction.guild is None
+            or not interaction.user.guild_permissions.administrator
+        ):
+            await interaction.response.send_message(
+                "You don't have permission to remove participants.",
+                ephemeral=True,
+            )
+            return
+
+        giveaway = await self.cog.get_giveaway(self.giveaway_id)
+
+        if giveaway is None or giveaway[10]:
+            await interaction.response.send_message(
+                "This giveaway is missing or has already ended.",
+                ephemeral=True,
+            )
+            return
+
+        pool = await db.get_pool()
+
+        deleted_user = await pool.fetchval("""
+            DELETE FROM giveaway_entries
+            WHERE giveaway_id = $1 AND user_id = $2
+            RETURNING user_id
+        """, self.giveaway_id, self.user_id)
+
+        if deleted_user is None:
+            await self.return_to_participants(
+                interaction,
+                "That participant is no longer in the giveaway.",
+            )
+            return
+
+        await self.cog.refresh_giveaway_message(
+            giveaway,
+            ended=False,
+        )
+
+        await self.return_to_participants(
+            interaction,
+            f"Successfully removed **{self.display_name}**!",
+        )
+
+    @discord.ui.button(
+        label="Cancel",
+        emoji="↩️",
+        style=discord.ButtonStyle.secondary,
+    )
+    async def cancel_removal(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button,
+    ):
+        if (
+            interaction.guild is None
+            or not interaction.user.guild_permissions.administrator
+        ):
+            await interaction.response.send_message(
+                "You don't have permission to do this.",
+                ephemeral=True,
+            )
+            return
+
+        await self.return_to_participants(
+            interaction,
+            "Participant removal cancelled.",
+        )
 
 
 class GiveawayCog(commands.Cog):
@@ -125,7 +579,11 @@ class GiveawayCog(commands.Cog):
                 if channel is not None:
                     try:
                         message = await channel.fetch_message(message_id)
-                        await message.edit(view=GiveawayView(self))
+                        entry_count = await self.get_entry_count(giveaway_id)
+
+                        await message.edit(
+                            view=GiveawayView(self, entry_count=entry_count)
+                        )
                     except discord.HTTPException:
                         pass
 
@@ -266,7 +724,14 @@ class GiveawayCog(commands.Cog):
             message = await channel.fetch_message(message_id)
             entry_count = await self.get_entry_count(giveaway[0])
             embed = self.build_embed(giveaway, entry_count, ended=ended)
-            await message.edit(embed=embed, view=GiveawayView(self, disabled=ended))
+            await message.edit(
+                embed=embed,
+                view=GiveawayView(
+                    self,
+                    entry_count=entry_count,
+                    disabled=ended,
+                ),
+            )
         except discord.HTTPException:
             pass
 
@@ -409,7 +874,7 @@ class GiveawayCog(commands.Cog):
 
         await interaction.response.edit_message(
             embed=embed,
-            view=GiveawayView(self),
+            view=GiveawayView(self, entry_count=entry_count),
         )
 
         try:
@@ -419,6 +884,64 @@ class GiveawayCog(commands.Cog):
             )
         except discord.HTTPException:
             pass
+
+
+    
+    async def show_participants(self, interaction: discord.Interaction):
+        if interaction.guild is None:
+            await interaction.response.send_message(
+                "This can only be used inside a server.",
+                ephemeral=True,
+            )
+            return
+
+        pool = await db.get_pool()
+
+        giveaway_id = await pool.fetchval("""
+            SELECT giveaway_id
+            FROM giveaways
+            WHERE message_id = $1 AND guild_id = $2
+        """, interaction.message.id, interaction.guild.id)
+
+        if giveaway_id is None:
+            await interaction.response.send_message(
+                "This giveaway could not be found.",
+                ephemeral=True,
+            )
+            return
+
+        giveaway = await self.get_giveaway(giveaway_id)
+        if giveaway is None:
+            await interaction.response.send_message(
+                "This giveaway could not be found.",
+                ephemeral=True,
+            )
+            return
+
+        rows = await pool.fetch("""
+            SELECT user_id
+            FROM giveaway_entries
+            WHERE giveaway_id = $1
+            ORDER BY entered_at ASC
+        """, giveaway_id)
+
+        participants = [row["user_id"] for row in rows]
+
+        view = ParticipantsView(
+            cog=self,
+            giveaway_id=giveaway_id,
+            participants=participants,
+            winners_count=giveaway[8],
+            viewer_id=interaction.user.id,
+            is_admin=interaction.user.guild_permissions.administrator,
+        )
+
+        await interaction.response.send_message(
+            embed=view.build_embed(),
+            view=view,
+            ephemeral=True,
+        )
+
 
 
     # ==========================================
@@ -694,7 +1217,7 @@ class GiveawayCog(commands.Cog):
         try:
             message = await interaction.channel.send(
                 embed=embed,
-                view=GiveawayView(self),
+                view=GiveawayView(self, entry_count=0),
             )
 
             await pool.execute("""
